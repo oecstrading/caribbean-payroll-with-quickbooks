@@ -19,9 +19,9 @@ Deno.serve(async req => {
     if (!parsed.success) return reply({ error: parsed.error.issues[0]?.message || "Invalid account details" }, 400);
     const v = parsed.data;
     if (role.role === "manager") {
-      // Pay Masters may only create employee-level sign-ins from an employee folder in their own company.
+      // Pay Masters may create employee-level sign-ins (new employees or existing folders) in their own company.
       const { data: title } = await admin.from("user_workspace_access").select("access_title").eq("user_id", caller.id).eq("org_id", org).maybeSingle();
-      if (title?.access_title !== "paymaster" || v.action !== "create" || !v.employee_id || v.role !== "employee") return reply({ error: "Company administrator required" }, 403);
+      if (title?.access_title !== "paymaster" || v.action !== "create" || v.role !== "employee") return reply({ error: "Company administrator required" }, 403);
     }
     const { data: authority } = await callerClient.rpc("administrator_authority", { _user: caller.id });
     const companySuper = authority?.company_super_admin === true;

@@ -25,7 +25,8 @@ export default function EmployeesPage() {
     void supabase.rpc("current_org_id").then(({ data: org }) => org && supabase.rpc("can_remove_employees", { _actor: user.id, _org: org as string }).then(({ data }) => setCanRemove(data === true)));
   }, [user]);
   const basePermissions = employeePermissions(role);
-  const permissions = { ...basePermissions, delete: basePermissions.delete || canRemove };
+  // Pay Masters (server-checked via can_remove_employees) get full add/edit/delete employee rights.
+  const permissions = { edit: basePermissions.edit || canRemove, create: basePermissions.create || canRemove, delete: basePermissions.delete || canRemove };
   const [live, setLive] = useState<EmployeeFolder[]>([]);
   const [samples, setSamples] = useState(() => sampleEmployees.map(sampleToFolder));
   const [mode, setMode] = useState("live");
