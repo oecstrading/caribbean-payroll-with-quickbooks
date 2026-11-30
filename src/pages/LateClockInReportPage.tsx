@@ -11,6 +11,10 @@ import { FileDown, Clock, AlertTriangle, MapPin, TrendingUp, CalendarDays } from
 import { supabase } from "@/integrations/supabase/client";
 import { downloadPDF, downloadCSV } from "@/lib/export-utils";
 import { toast } from "sonner";
+import ReportOrganizationControls from "@/components/ReportOrganizationControls";
+import { ReportTableGroups } from "@/components/ReportGroupRows";
+import { organizedExportRows, organizeReportRows, type ReportOrganization } from "@/lib/report-organization";
+import { useCompany } from "@/hooks/useCompany";
 
 interface LateAlert {
   id: string;
@@ -27,6 +31,7 @@ interface Profile {
   user_id: string;
   first_name: string;
   last_name: string;
+  department: string | null;
 }
 
 interface Site {
@@ -35,6 +40,7 @@ interface Site {
 }
 
 export default function LateClockInReportPage() {
+  const company = useCompany();
   const [alerts, setAlerts] = useState<LateAlert[]>([]);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [sites, setSites] = useState<Site[]>([]);
@@ -42,6 +48,7 @@ export default function LateClockInReportPage() {
   const [weekOffset, setWeekOffset] = useState(0);
   const [filterSite, setFilterSite] = useState<string>("all");
   const [filterGuard, setFilterGuard] = useState<string>("all");
+  const [organization, setOrganization] = useState<ReportOrganization>({ groupBy: "employee", sortBy: "date", direction: "asc" });
 
   const weekStart = startOfWeek(subWeeks(new Date(), weekOffset), { weekStartsOn: 1 });
   const weekEnd = endOfWeek(weekStart, { weekStartsOn: 1 });
@@ -60,7 +67,7 @@ export default function LateClockInReportPage() {
           .gte("shift_date", startStr)
           .lte("shift_date", endStr)
           .order("shift_date", { ascending: true }),
-        supabase.from("profiles").select("user_id, first_name, last_name"),
+        supabase.from("profiles").select("user_id, first_name, last_name, department"),
         supabase.from("client_sites").select("id, name"),
       ]);
 
@@ -78,6 +85,7 @@ export default function LateClockInReportPage() {
   };
 
   const getSiteName = (sid: string) => sites.find((s) => s.id === sid)?.name || "Unknown";
+  const getDepartment = (uid: string) => profiles.find((profile) => profile.user_id === uid)?.department || "Unassigned";
 
   const filtered = useMemo(() => {
     let data = alerts;
@@ -85,6 +93,13 @@ export default function LateClockInReportPage() {
     if (filterGuard !== "all") data = data.filter((a) => a.user_id === filterGuard);
     return data;
   }, [alerts, filterSite, filterGuard]);
+
+  const sections = useMemo(() => organizeReportRows(filtered, organization, row => ({ employee: getName(row.user_id), department: getDepartment(row.user_id), company: company.company_name }), (row, key) => {
+    if (key === "date") return `${row.shift_date} ${row.shift_start}`;
+    if (key === "late") return row.late_minutes;
+    if (key === "site") return getSiteName(row.site_id);
+    return undefined;
+  }), [filtered, organization, profiles, sites, company.company_name]);
 
   // Per-day trend
   const dailyTrend = useMemo(() => {
@@ -138,10 +153,12 @@ export default function LateClockInReportPage() {
   const uniqueGuards = new Set(filtered.map((a) => a.user_id)).size;
 
   const handleExportPDF = () => {
-    const headers = ["Date", "Guard", "Site", "Shift Start", "Late (min)", "Status"];
-    const rows = filtered.map((a) => [
+    const headers = ["Date", "Guard", "Company", "Department", "Site", "Shift Start", "Late (min)", "Status"];
+    const rows = organizedExportRows(sections, headers.length, (a) => [
       a.shift_date,
       getName(a.user_id),
+      company.company_name,
+      getDepartment(a.user_id),
       getSiteName(a.site_id),
       a.shift_start,
       a.late_minutes,
@@ -154,7 +171,7 @@ export default function LateClockInReportPage() {
       { label: "Guards Affected", value: String(uniqueGuards) },
     ];
     downloadPDF(`late-clockin-report-${format(weekStart, "yyyy-MM-dd")}`, `Late Clock-In Report — ${weekLabel}`, headers, rows, {
-      subtitle: "Weekly Management Review",
+      subtitle: `Weekly Management Review · Grouped by ${organization.groupBy}`, 
       summaryRows,
       orientation: "landscape",
     });
@@ -162,10 +179,12 @@ export default function LateClockInReportPage() {
   };
 
   const handleExportCSV = () => {
-    const headers = ["Date", "Guard", "Site", "Shift Start", "Late Minutes", "Clock In At", "Status"];
-    const rows = filtered.map((a) => [
+    const headers = ["Date", "Guard", "Company", "Department", "Site", "Shift Start", "Late Minutes", "Clock In At", "Status"];
+    const rows = organizedExportRows(sections, headers.length, (a) => [
       a.shift_date,
       getName(a.user_id),
+      company.company_name,
+      getDepartment(a.user_id),
       getSiteName(a.site_id),
       a.shift_start,
       a.late_minutes,
@@ -229,6 +248,8 @@ export default function LateClockInReportPage() {
           </SelectContent>
         </Select>
       </div>
+
+      <ReportOrganizationControls idPrefix="late-clock-in" value={organization} onChange={setOrganization} sortOptions={[{ value: "employee", label: "Employee" }, { value: "department", label: "Department" }, { value: "company", label: "Company" }, { value: "date", label: "Date and shift" }, { value: "late", label: "Minutes late" }, { value: "site", label: "Site" }]} />
 
       {/* KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -382,6 +403,8 @@ export default function LateClockInReportPage() {
               <TableRow>
                 <TableHead>Date</TableHead>
                 <TableHead>Guard</TableHead>
+                <TableHead>Company</TableHead>
+                <TableHead>Department</TableHead>
                 <TableHead>Site</TableHead>
                 <TableHead>Shift Start</TableHead>
                 <TableHead className="text-right">Late (min)</TableHead>
@@ -390,13 +413,15 @@ export default function LateClockInReportPage() {
             </TableHeader>
             <TableBody>
               {loading ? (
-                <TableRow><TableCell colSpan={6} className="text-center py-8 text-muted-foreground">Loading...</TableCell></TableRow>
+                <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">Loading...</TableCell></TableRow>
               ) : filtered.length === 0 ? (
-                <TableRow><TableCell colSpan={6} className="text-center py-8 text-muted-foreground">No late clock-ins this week 🎉</TableCell></TableRow>
-              ) : filtered.map((a) => (
+                <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">No late clock-ins this week 🎉</TableCell></TableRow>
+              ) : <ReportTableGroups groups={sections} colSpan={8}>{(a) => (
                 <TableRow key={a.id}>
                   <TableCell>{format(new Date(a.shift_date), "EEE, MMM d")}</TableCell>
                   <TableCell className="font-medium">{getName(a.user_id)}</TableCell>
+                  <TableCell>{company.company_name}</TableCell>
+                  <TableCell>{getDepartment(a.user_id)}</TableCell>
                   <TableCell>{getSiteName(a.site_id)}</TableCell>
                   <TableCell>{a.shift_start}</TableCell>
                   <TableCell className="text-right font-mono">{a.late_minutes}</TableCell>
@@ -408,7 +433,7 @@ export default function LateClockInReportPage() {
                     )}
                   </TableCell>
                 </TableRow>
-              ))}
+              )}</ReportTableGroups>}
             </TableBody>
           </Table>
         </CardContent>

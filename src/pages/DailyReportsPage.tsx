@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
-import { ClipboardList, Plus, Cloud, Sun, CloudRain, Snowflake, Wind, Eye, Camera, Image, X, Mic } from "lucide-react";
+import { ClipboardList, Plus, Cloud, Sun, CloudRain, Snowflake, Wind, Eye, Camera, Image, X, Mic, Download } from "lucide-react";
 import VoiceInput from "@/components/VoiceInput";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -14,6 +14,11 @@ import { useRole } from "@/hooks/useRole";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import PrivateMedia from "@/components/PrivateMedia";
+import ReportOrganizationControls from "@/components/ReportOrganizationControls";
+import { ReportTableGroups } from "@/components/ReportGroupRows";
+import { organizedExportRows, organizeReportRows, type ReportOrganization } from "@/lib/report-organization";
+import { downloadCSV, downloadPDF } from "@/lib/export-utils";
+import { useCompany } from "@/hooks/useCompany";
 
 interface DailyReport {
   id: string; project_id: string; submitted_by: string; report_date: string; weather: string;
@@ -26,6 +31,7 @@ const weatherIcons: Record<string, any> = { clear: Sun, cloudy: Cloud, rain: Clo
 type ReportFilter = "all" | "today" | "issues";
 
 export default function DailyReportsPage() {
+  const company = useCompany();
   const { user } = useAuth();
   const { isAdminOrManager } = useRole();
   const [reports, setReports] = useState<DailyReport[]>([]);
@@ -35,6 +41,7 @@ export default function DailyReportsPage() {
   const [showAdd, setShowAdd] = useState(false);
   const [selected, setSelected] = useState<DailyReport | null>(null);
   const [filter, setFilter] = useState<ReportFilter>("all");
+  const [organization, setOrganization] = useState<ReportOrganization>({ groupBy: "employee", sortBy: "date", direction: "desc" });
   const [photos, setPhotos] = useState<File[]>([]);
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -48,7 +55,7 @@ export default function DailyReportsPage() {
     const [{ data: rp }, { data: pr }, { data: pf }] = await Promise.all([
       supabase.from("daily_reports").select("*").order("report_date", { ascending: false }),
       supabase.from("projects").select("id, name"),
-      supabase.from("profiles").select("user_id, first_name, last_name"),
+      supabase.from("profiles").select("user_id, first_name, last_name, department"),
     ]);
     setReports((rp as any[]) || []);
     setProjects((pr as any[]) || []);
@@ -106,6 +113,20 @@ export default function DailyReportsPage() {
     if (filter === "issues") return r.issues?.trim();
     return true;
   });
+  const getDepartment = (id: string) => profiles.find(profile => profile.user_id === id)?.department || "Unassigned";
+  const sections = organizeReportRows(filteredReports, organization, row => ({ employee: getProfileName(row.submitted_by), department: getDepartment(row.submitted_by), company: company.company_name }), (row, key) => {
+    if (key === "date") return row.report_date;
+    if (key === "project") return getProjectName(row.project_id);
+    if (key === "crew") return row.crew_size;
+    return undefined;
+  });
+  const exportReport = (format: "csv" | "pdf") => {
+    const headers = ["Date", "Project", "Submitted by", "Company", "Department", "Weather", "Crew", "Issues", "Status"];
+    const exportRows = organizedExportRows(sections, headers.length, row => [row.report_date, getProjectName(row.project_id), getProfileName(row.submitted_by), company.company_name, getDepartment(row.submitted_by), row.weather, row.crew_size, row.issues || "None", row.status]);
+    if (format === "csv") downloadCSV("daily-field-reports", headers, exportRows);
+    else downloadPDF("daily-field-reports", "Daily Field Reports", headers, exportRows, { subtitle: `${company.company_name} · ${filteredReports.length} reports · Grouped by ${organization.groupBy}` });
+    toast.success(`Daily reports exported as ${format.toUpperCase()}`);
+  };
 
   const statCards: { key: ReportFilter; label: string; value: number; icon: any; color: string; bg: string }[] = [
     { key: "all", label: "Total Reports", value: stats.total, icon: ClipboardList, color: "text-primary", bg: "bg-primary/10" },
@@ -120,7 +141,7 @@ export default function DailyReportsPage() {
           <h1 className="text-xl md:text-2xl font-display font-bold text-foreground">Daily Field Reports</h1>
           <p className="text-sm text-muted-foreground mt-1">Submit and review daily site reports</p>
         </div>
-        <Button onClick={() => setShowAdd(true)} className="gap-2"><Plus size={16} /> New Report</Button>
+        <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={!filteredReports.length} onClick={() => exportReport("csv")}><Download size={15} />CSV</Button><Button variant="outline" disabled={!filteredReports.length} onClick={() => exportReport("pdf")}><Download size={15} />PDF</Button><Button onClick={() => setShowAdd(true)} className="gap-2"><Plus size={16} /> New Report</Button></div>
       </div>
 
       <div className="grid grid-cols-3 gap-4">
@@ -146,6 +167,8 @@ export default function DailyReportsPage() {
         </div>
       )}
 
+      <ReportOrganizationControls idPrefix="daily-reports" value={organization} onChange={setOrganization} sortOptions={[{ value: "employee", label: "Employee" }, { value: "department", label: "Department" }, { value: "company", label: "Company" }, { value: "date", label: "Report date" }, { value: "project", label: "Project" }, { value: "crew", label: "Crew size" }]} />
+
       <Card className="shadow-card border-border/60 overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -154,6 +177,8 @@ export default function DailyReportsPage() {
                 <th className="text-left py-3 px-4 font-medium text-muted-foreground">Date</th>
                 <th className="text-left py-3 px-4 font-medium text-muted-foreground">Project</th>
                 <th className="text-left py-3 px-4 font-medium text-muted-foreground">Submitted By</th>
+                <th className="text-left py-3 px-4 font-medium text-muted-foreground">Company</th>
+                <th className="text-left py-3 px-4 font-medium text-muted-foreground">Department</th>
                 <th className="text-left py-3 px-4 font-medium text-muted-foreground">Weather</th>
                 <th className="text-left py-3 px-4 font-medium text-muted-foreground">Crew</th>
                 <th className="text-left py-3 px-4 font-medium text-muted-foreground">Photos</th>
@@ -162,9 +187,9 @@ export default function DailyReportsPage() {
               </tr>
             </thead>
             <tbody>
-              {loading ? <tr><td colSpan={8} className="py-8 text-center text-muted-foreground">Loading...</td></tr> :
-                filteredReports.length === 0 ? <tr><td colSpan={8} className="py-8 text-center text-muted-foreground">No reports found</td></tr> :
-                filteredReports.map((r, i) => {
+              {loading ? <tr><td colSpan={10} className="py-8 text-center text-muted-foreground">Loading...</td></tr> :
+                filteredReports.length === 0 ? <tr><td colSpan={10} className="py-8 text-center text-muted-foreground">No reports found</td></tr> :
+                <ReportTableGroups groups={sections} colSpan={10}>{(r, i) => {
                   const WeatherIcon = weatherIcons[r.weather] || Sun;
                   const photoCount = r.photo_urls?.length || 0;
                   return (
@@ -173,6 +198,8 @@ export default function DailyReportsPage() {
                       <td className="py-3 px-4 font-medium text-foreground">{new Date(r.report_date).toLocaleDateString()}</td>
                       <td className="py-3 px-4 text-foreground">{getProjectName(r.project_id)}</td>
                       <td className="py-3 px-4 text-muted-foreground">{getProfileName(r.submitted_by)}</td>
+                      <td className="py-3 px-4 text-muted-foreground">{company.company_name}</td>
+                      <td className="py-3 px-4 text-muted-foreground">{getDepartment(r.submitted_by)}</td>
                       <td className="py-3 px-4"><WeatherIcon size={16} className="text-muted-foreground inline" /> <span className="capitalize text-xs">{r.weather}</span></td>
                       <td className="py-3 px-4 text-foreground">{r.crew_size}</td>
                       <td className="py-3 px-4">
@@ -188,7 +215,7 @@ export default function DailyReportsPage() {
                       </td>
                     </motion.tr>
                   );
-                })}
+                }}</ReportTableGroups>}
             </tbody>
           </table>
         </div>

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useRole } from "@/hooks/useRole";
 import SavedPayrollReports from "@/components/SavedPayrollReports";
 import PayrollRegisterReport from "@/components/PayrollRegisterReport";
@@ -10,13 +11,25 @@ import { sampleEmployees } from "@/lib/sample-data";
 import { calculatePayroll, formatCurrency, ST_LUCIA_CONFIG } from "@/lib/payroll-engine";
 import { downloadCSV, downloadPDF } from "@/lib/export-utils";
 import { toast } from "sonner";
+import ReportOrganizationControls from "@/components/ReportOrganizationControls";
+import { ReportTableGroups } from "@/components/ReportGroupRows";
+import { organizedExportRows, organizeReportRows, type ReportOrganization } from "@/lib/report-organization";
+import { useCompany } from "@/hooks/useCompany";
 
 export default function ReportsPage() {
+  const company = useCompany();
   const { demoMode } = useRole();
+  const [organization, setOrganization] = useState<ReportOrganization>({ groupBy: "department", sortBy: "employee", direction: "asc" });
   const payrollData = sampleEmployees.filter((e) => e.status === "Active").map((e) => ({
     ...e,
     payroll: calculatePayroll(e.monthlySalary, ST_LUCIA_CONFIG),
   }));
+
+  const sampleSections = organizeReportRows(payrollData, organization, row => ({ employee: `${row.firstName} ${row.lastName}`, department: row.department, company: company.company_name }), (row, key) => {
+    if (key === "gross") return row.payroll.grossMonthly;
+    if (key === "paye") return row.payroll.paye;
+    return undefined;
+  });
 
   const totals = payrollData.reduce(
     (acc, e) => ({
@@ -29,10 +42,12 @@ export default function ReportsPage() {
   );
 
   const handleExportNICC3 = () => {
-    const headers = ["#", "Employee Name", "NIC Number", "Gross Earnings", "Employee NIC (5%)", "Employer NIC (5%)", "Total Contribution"];
-    const rows = payrollData.map((emp, i) => [
-      i + 1,
+    const headers = ["#", "Employee Name", "Company", "Department", "NIC Number", "Gross Earnings", "Employee NIC (5%)", "Employer NIC (5%)", "Total Contribution"];
+    const rows = organizedExportRows(sampleSections, headers.length, (emp) => [
+      "",
       `${emp.firstName} ${emp.lastName}`,
+      company.company_name,
+      emp.department,
       emp.nicNumber,
       emp.payroll.grossMonthly.toFixed(2),
       emp.payroll.employeeNIC.toFixed(2),
@@ -40,7 +55,7 @@ export default function ReportsPage() {
       (emp.payroll.employeeNIC + emp.payroll.employerNIC).toFixed(2),
     ]);
     downloadPDF("NIC-C3-Schedule-March-2026", "NIC C3 Schedule — March 2026", headers, rows, {
-      subtitle: `${payrollData.length} employees — Generated ${new Date().toLocaleDateString()}`,
+      subtitle: `${company.company_name} · ${payrollData.length} employees · Grouped by ${organization.groupBy} — Generated ${new Date().toLocaleDateString()}`,
       summaryRows: [
         { label: "Total Employee NIC", value: formatCurrency(totals.nicEmployee) + " XCD" },
         { label: "Total Employer NIC", value: formatCurrency(totals.nicEmployer) + " XCD" },
@@ -51,16 +66,18 @@ export default function ReportsPage() {
   };
 
   const handleExportPAYE = () => {
-    const headers = ["#", "Employee Name", "NIC Number", "Gross Earnings", "PAYE Tax"];
-    const rows = payrollData.map((emp, i) => [
-      i + 1,
+    const headers = ["#", "Employee Name", "Company", "Department", "NIC Number", "Gross Earnings", "PAYE Tax"];
+    const rows = organizedExportRows(sampleSections, headers.length, (emp) => [
+      "",
       `${emp.firstName} ${emp.lastName}`,
+      company.company_name,
+      emp.department,
       emp.nicNumber,
       emp.payroll.grossMonthly.toFixed(2),
       emp.payroll.paye.toFixed(2),
     ]);
     downloadPDF("PAYE-Remittance-March-2026", "PAYE Monthly Remittance — March 2026", headers, rows, {
-      subtitle: `${payrollData.length} employees — Generated ${new Date().toLocaleDateString()}`,
+      subtitle: `${company.company_name} · ${payrollData.length} employees · Grouped by ${organization.groupBy} — Generated ${new Date().toLocaleDateString()}`,
       summaryRows: [
         { label: "Total Gross", value: formatCurrency(totals.gross) + " XCD" },
         { label: "Total PAYE", value: formatCurrency(totals.paye) + " XCD" },
@@ -70,9 +87,11 @@ export default function ReportsPage() {
   };
 
   const handleExportTD5 = () => {
-    const headers = ["Employee", "NIC Number", "Gross (YTD)", "NIC (YTD)", "PAYE (YTD)", "Net (YTD)"];
-    const rows = payrollData.map((emp) => [
+    const headers = ["Employee", "Company", "Department", "NIC Number", "Gross (YTD)", "NIC (YTD)", "PAYE (YTD)", "Net (YTD)"];
+    const rows = organizedExportRows(sampleSections, headers.length, (emp) => [
       `${emp.firstName} ${emp.lastName}`,
+      company.company_name,
+      emp.department,
       emp.nicNumber,
       (emp.payroll.grossMonthly * 12).toFixed(2),
       (emp.payroll.employeeNIC * 12).toFixed(2),
@@ -127,7 +146,7 @@ export default function ReportsPage() {
       <StatutoryRemittanceReport />
       <AttendanceAuditReport />
       <SavedPayrollReports />
-      {demoMode && <><h2 className="text-lg font-display font-semibold text-foreground">Sample statutory reports · March 2026</h2>
+      {demoMode && <><h2 className="text-lg font-display font-semibold text-foreground">Sample statutory reports · March 2026</h2><ReportOrganizationControls idPrefix="sample-statutory" value={organization} onChange={setOrganization} sortOptions={[{ value: "employee", label: "Employee" }, { value: "department", label: "Department" }, { value: "company", label: "Company" }, { value: "gross", label: "Gross pay" }, { value: "paye", label: "PAYE" }]} />
       {/* Government Reports */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {reports.map((report, i) => (
@@ -194,6 +213,8 @@ export default function ReportsPage() {
               <tr className="border-b border-border bg-secondary/50">
                 <th className="text-left py-3 px-4 font-medium text-muted-foreground">#</th>
                 <th className="text-left py-3 px-4 font-medium text-muted-foreground">Employee Name</th>
+                <th className="text-left py-3 px-4 font-medium text-muted-foreground">Company</th>
+                <th className="text-left py-3 px-4 font-medium text-muted-foreground">Department</th>
                 <th className="text-left py-3 px-4 font-medium text-muted-foreground">NIC Number</th>
                 <th className="text-right py-3 px-4 font-medium text-muted-foreground">Gross Earnings</th>
                 <th className="text-right py-3 px-4 font-medium text-muted-foreground">Employee NIC (5%)</th>
@@ -202,21 +223,23 @@ export default function ReportsPage() {
               </tr>
             </thead>
             <tbody>
-              {payrollData.map((emp, i) => (
+              <ReportTableGroups groups={sampleSections} colSpan={9}>{(emp, i) => (
                 <tr key={emp.id} className="border-b border-border/50 hover:bg-secondary/30 transition-colors">
                   <td className="py-2.5 px-4 text-muted-foreground">{i + 1}</td>
                   <td className="py-2.5 px-4 font-medium text-foreground">{emp.firstName} {emp.lastName}</td>
+                  <td className="py-2.5 px-4 text-muted-foreground">{company.company_name}</td>
+                  <td className="py-2.5 px-4 text-muted-foreground">{emp.department}</td>
                   <td className="py-2.5 px-4 font-mono text-xs text-muted-foreground">{emp.nicNumber}</td>
                   <td className="py-2.5 px-4 text-right font-mono text-foreground">{formatCurrency(emp.payroll.grossMonthly)}</td>
                   <td className="py-2.5 px-4 text-right font-mono text-foreground">{formatCurrency(emp.payroll.employeeNIC)}</td>
                   <td className="py-2.5 px-4 text-right font-mono text-foreground">{formatCurrency(emp.payroll.employerNIC)}</td>
                   <td className="py-2.5 px-4 text-right font-mono font-semibold text-foreground">{formatCurrency(emp.payroll.employeeNIC + emp.payroll.employerNIC)}</td>
                 </tr>
-              ))}
+              )}</ReportTableGroups>
             </tbody>
             <tfoot>
               <tr className="bg-secondary/80 font-semibold">
-                <td colSpan={3} className="py-3 px-4 text-foreground">Totals</td>
+                <td colSpan={5} className="py-3 px-4 text-foreground">Totals</td>
                 <td className="py-3 px-4 text-right font-mono text-foreground">{formatCurrency(totals.gross)}</td>
                 <td className="py-3 px-4 text-right font-mono text-foreground">{formatCurrency(totals.nicEmployee)}</td>
                 <td className="py-3 px-4 text-right font-mono text-foreground">{formatCurrency(totals.nicEmployer)}</td>

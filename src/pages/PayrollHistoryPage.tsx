@@ -13,6 +13,10 @@ import { Button } from "@/components/ui/button";
 import { SummaryCard } from "@/components/SummaryCard";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useSearchParams } from "react-router-dom";
+import ReportOrganizationControls from "@/components/ReportOrganizationControls";
+import { ReportTableGroups } from "@/components/ReportGroupRows";
+import { organizedExportRows, organizeReportRows, type ReportOrganization } from "@/lib/report-organization";
+import { useCompany } from "@/hooks/useCompany";
 
 interface PayrollRun {
   id: string;
@@ -46,6 +50,7 @@ interface Payslip {
 }
 
 export default function PayrollHistoryPage() {
+  const company = useCompany();
   const [runs, setRuns] = useState<PayrollRun[]>([]);
   const [loading, setLoading] = useState(true);
   const [expandedRun, setExpandedRun] = useState<string | null>(null);
@@ -59,6 +64,15 @@ export default function PayrollHistoryPage() {
   const metric = searchParams.get("detail");
   const period = searchParams.get("period");
   const visibleRuns = period ? runs.filter(r => r.period === period) : runs;
+  const [organization, setOrganization] = useState<ReportOrganization>({ groupBy: "company", sortBy: "date", direction: "desc" });
+  const runSections = organizeReportRows(visibleRuns, organization, () => ({ company: company.company_name }), (row, key) => {
+    if (key === "period") return row.period;
+    if (key === "date") return row.run_date;
+    if (key === "status") return row.status;
+    if (key === "employees") return row.employee_count;
+    if (key === "gross" || key === "net") return key === "gross" ? Number(row.total_gross) : Number(row.total_net);
+    return undefined;
+  });
 
   useEffect(() => {
     if (!metric || metric === "runs" || loading) return;
@@ -141,9 +155,9 @@ export default function PayrollHistoryPage() {
 
   const exportRunsCSV = () => {
     if (runs.length === 0) { toast.error("No data to export"); return; }
-    const headers = ["Period", "Run Date", "Status", "Employees", "Gross", "Deductions", "Net"];
-    const rows = visibleRuns.map((r) => [
-      r.period, r.run_date, r.status, r.employee_count,
+    const headers = ["Period", "Company", "Run Date", "Status", "Employees", "Gross", "Deductions", "Net"];
+    const rows = organizedExportRows(runSections, headers.length, (r) => [
+      r.period, company.company_name, r.run_date, r.status, r.employee_count,
       Number(r.total_gross).toFixed(2), Number(r.total_deductions).toFixed(2), Number(r.total_net).toFixed(2),
     ]);
     downloadCSV("payroll-history", headers, rows);
@@ -152,13 +166,13 @@ export default function PayrollHistoryPage() {
 
   const exportRunsPDF = () => {
     if (runs.length === 0) { toast.error("No data to export"); return; }
-    const headers = ["Period", "Run Date", "Status", "Employees", "Gross (XCD)", "Deductions (XCD)", "Net (XCD)"];
-    const rows = visibleRuns.map((r) => [
-      r.period, r.run_date, r.status, r.employee_count,
+    const headers = ["Period", "Company", "Run Date", "Status", "Employees", "Gross (XCD)", "Deductions (XCD)", "Net (XCD)"];
+    const rows = organizedExportRows(runSections, headers.length, (r) => [
+      r.period, company.company_name, r.run_date, r.status, r.employee_count,
       Number(r.total_gross).toFixed(2), Number(r.total_deductions).toFixed(2), Number(r.total_net).toFixed(2),
     ]);
     downloadPDF("payroll-history", "Payroll History Report", headers, rows, {
-      subtitle: `${runs.length} payroll runs — Generated ${new Date().toLocaleDateString()}`,
+      subtitle: `${company.company_name} · ${runs.length} payroll runs · Grouped by ${organization.groupBy} — Generated ${new Date().toLocaleDateString()}`,
       summaryRows: [
         { label: "Total Gross", value: formatCurrency(totals.gross) + " XCD" },
         { label: "Total Deductions", value: formatCurrency(totals.deductions) + " XCD" },
@@ -232,6 +246,8 @@ export default function PayrollHistoryPage() {
         ))}
       </div>
 
+      <ReportOrganizationControls idPrefix="payroll-history" value={organization} onChange={setOrganization} groups={["none", "company"]} sortOptions={[{ value: "date", label: "Run date" }, { value: "period", label: "Pay period" }, { value: "status", label: "Status" }, { value: "company", label: "Company" }, { value: "employees", label: "Employee count" }, { value: "gross", label: "Gross pay" }, { value: "net", label: "Net pay" }]} />
+
       {/* Runs Table */}
       <Card id="payroll-runs" className="shadow-card border-border/60 overflow-hidden">
         <CardHeader className="pb-3">
@@ -253,6 +269,7 @@ export default function PayrollHistoryPage() {
                 <tr className="border-b border-border bg-secondary/50">
                   <th className="text-left py-3 px-4 font-medium text-muted-foreground w-8" />
                   <th className="text-left py-3 px-4 font-medium text-muted-foreground">Period</th>
+                  <th className="text-left py-3 px-4 font-medium text-muted-foreground">Company</th>
                   <th className="text-left py-3 px-4 font-medium text-muted-foreground">Run Date</th>
                   <th className="text-center py-3 px-4 font-medium text-muted-foreground">Status</th>
                   <th className="text-center py-3 px-4 font-medium text-muted-foreground">Employees</th>
@@ -262,7 +279,7 @@ export default function PayrollHistoryPage() {
                 </tr>
               </thead>
               <tbody>
-                {visibleRuns.map((run, i) => (
+                <ReportTableGroups groups={runSections} colSpan={9}>{(run, i) => (
                   <React.Fragment key={run.id}>
                     <motion.tr
                       initial={{ opacity: 0 }}
@@ -281,6 +298,7 @@ export default function PayrollHistoryPage() {
                         )}
                       </td>
                       <td className="py-3 px-4 font-medium text-foreground">{run.period}</td>
+                      <td className="py-3 px-4 text-muted-foreground">{company.company_name}</td>
                       <td className="py-3 px-4 text-muted-foreground">
                         {new Date(run.run_date).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" })}
                       </td>
@@ -294,7 +312,7 @@ export default function PayrollHistoryPage() {
                     {/* Expanded Payslips */}
                     {expandedRun === run.id && (
                       <tr>
-                        <td colSpan={8} className="p-0">
+                        <td colSpan={9} className="p-0">
                           <div className="bg-secondary/20 border-t border-border/30 px-6 py-4">
                             {loadingPayslips === run.id ? (
                               <p className="text-sm text-muted-foreground text-center py-3">Loading payslips...</p>
@@ -368,7 +386,7 @@ export default function PayrollHistoryPage() {
                       </tr>
                     )}
                   </React.Fragment>
-                ))}
+                )}</ReportTableGroups>
               </tbody>
             </table>
           )}

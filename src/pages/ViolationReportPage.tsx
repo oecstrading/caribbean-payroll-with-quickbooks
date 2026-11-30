@@ -8,6 +8,9 @@ import { supabase } from "@/integrations/supabase/client";
 import { useRole } from "@/hooks/useRole";
 import { useCompany } from "@/hooks/useCompany";
 import { toast } from "sonner";
+import ReportOrganizationControls from "@/components/ReportOrganizationControls";
+import { ReportTableGroups } from "@/components/ReportGroupRows";
+import { organizedExportRows, organizeReportRows, type ReportOrganization } from "@/lib/report-organization";
 
 interface Violation {
   punch_id: string;
@@ -24,6 +27,7 @@ interface Violation {
   client_site_name: string | null;
   guard_name: string | null;
   guard_jurisdiction: string | null;
+  guard_department: string;
 }
 
 export default function ViolationReportPage() {
@@ -35,6 +39,7 @@ export default function ViolationReportPage() {
   const [dateRange, setDateRange] = useState<"7" | "14" | "30" | "90">("7");
   const [filterJurisdiction, setFilterJurisdiction] = useState("all");
   const [jurisdictions, setJurisdictions] = useState<{ id: string; code: string; name: string }[]>([]);
+  const [organization, setOrganization] = useState<ReportOrganization>({ groupBy: "employee", sortBy: "date", direction: "desc" });
 
   useEffect(() => {
     const fetchData = async () => {
@@ -53,16 +58,17 @@ export default function ViolationReportPage() {
 
       // Enrich with profile data
       const userIds = [...new Set((violRes.data || []).map((v: any) => v.user_id))];
-      let profMap: Record<string, { name: string; jurisdiction: string }> = {};
+      let profMap: Record<string, { name: string; jurisdiction: string; department: string }> = {};
       if (userIds.length > 0) {
         const { data: profiles } = await supabase
           .from("profiles")
-          .select("user_id, first_name, last_name, jurisdiction")
+          .select("user_id, first_name, last_name, jurisdiction, department")
           .in("user_id", userIds);
         (profiles || []).forEach((p: any) => {
           profMap[p.user_id] = {
             name: `${p.first_name} ${p.last_name}`.trim() || "Unknown",
             jurisdiction: p.jurisdiction,
+            department: p.department || "Unassigned",
           };
         });
       }
@@ -82,6 +88,7 @@ export default function ViolationReportPage() {
         client_site_name: v.address_label,
         guard_name: profMap[v.user_id]?.name || "Unknown",
         guard_jurisdiction: profMap[v.user_id]?.jurisdiction || "LC",
+        guard_department: profMap[v.user_id]?.department || "Unassigned",
       }));
 
       setViolations(enriched);
@@ -108,6 +115,12 @@ export default function ViolationReportPage() {
     return result;
   }, [violations, searchQuery, filterJurisdiction]);
 
+  const sections = useMemo(() => organizeReportRows(filtered, organization, row => ({ employee: row.guard_name, department: row.guard_department, company: company.company_name }), (row, key) => {
+    if (key === "date") return row.punched_at;
+    if (key === "site") return row.site_name || row.client_site_name || "";
+    return undefined;
+  }), [filtered, organization, company.company_name]);
+
   const handleExportPDF = async () => {
     try {
       const { default: jsPDF } = await import("jspdf");
@@ -122,16 +135,18 @@ export default function ViolationReportPage() {
       doc.setFontSize(11);
       doc.text(`Geofence Violation Report — Last ${dateRange} Days`, 14, 22);
       doc.setFontSize(9);
-      doc.text(`Generated: ${new Date().toLocaleDateString()} | Total Violations: ${filtered.length}`, 14, 28);
+      doc.text(`Generated: ${new Date().toLocaleDateString()} | Total Violations: ${filtered.length} | Grouped by ${organization.groupBy}`, 14, 28);
 
       // Table
       autoTable(doc, {
         startY: 34,
-        head: [["Date", "Time", "Guard", "Site", "Jurisdiction", "Status"]],
-        body: filtered.map((v) => [
+        head: [["Date", "Time", "Guard", "Company", "Department", "Site", "Jurisdiction", "Status"]],
+        body: organizedExportRows(sections, 8, (v) => [
           v.shift_date,
           new Date(v.punched_at).toLocaleTimeString(),
           v.guard_name || "—",
+          company.company_name,
+          v.guard_department,
           v.site_name || v.client_site_name || "—",
           v.guard_jurisdiction || "—",
           "VIOLATION",
@@ -210,6 +225,8 @@ export default function ViolationReportPage() {
         </div>
       </div>
 
+      <ReportOrganizationControls idPrefix="violations" value={organization} onChange={setOrganization} sortOptions={[{ value: "employee", label: "Employee" }, { value: "department", label: "Department" }, { value: "company", label: "Company" }, { value: "date", label: "Date and time" }, { value: "site", label: "Site" }]} />
+
       {/* Summary Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <Card className="shadow-card border-border/60">
@@ -263,6 +280,8 @@ export default function ViolationReportPage() {
                     <th className="text-left p-3 font-medium text-muted-foreground">Date</th>
                     <th className="text-left p-3 font-medium text-muted-foreground">Time</th>
                     <th className="text-left p-3 font-medium text-muted-foreground">Guard</th>
+                    <th className="text-left p-3 font-medium text-muted-foreground">Company</th>
+                    <th className="text-left p-3 font-medium text-muted-foreground">Department</th>
                     <th className="text-left p-3 font-medium text-muted-foreground">Site</th>
                     <th className="text-left p-3 font-medium text-muted-foreground">Island</th>
                     <th className="text-left p-3 font-medium text-muted-foreground">Type</th>
@@ -270,11 +289,13 @@ export default function ViolationReportPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {filtered.map((v) => (
+                  <ReportTableGroups groups={sections} colSpan={9}>{(v) => (
                     <tr key={v.punch_id} className="hover:bg-secondary/20 transition-colors">
                       <td className="p-3 text-foreground">{v.shift_date}</td>
                       <td className="p-3 text-foreground">{new Date(v.punched_at).toLocaleTimeString()}</td>
                       <td className="p-3 font-medium text-foreground">{v.guard_name}</td>
+                      <td className="p-3 text-foreground">{company.company_name}</td>
+                      <td className="p-3 text-foreground">{v.guard_department}</td>
                       <td className="p-3 text-foreground">{v.site_name || v.client_site_name || "—"}</td>
                       <td className="p-3 text-foreground">{v.guard_jurisdiction || "—"}</td>
                       <td className="p-3">
@@ -286,7 +307,7 @@ export default function ViolationReportPage() {
                         <Badge variant="destructive" className="text-xs">VIOLATION</Badge>
                       </td>
                     </tr>
-                  ))}
+                  )}</ReportTableGroups>
                 </tbody>
               </table>
             </div>

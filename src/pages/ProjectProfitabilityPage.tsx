@@ -11,6 +11,10 @@ import { formatCurrency } from "@/lib/payroll-engine";
 import { downloadCSV } from "@/lib/export-utils";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
+import ReportOrganizationControls from "@/components/ReportOrganizationControls";
+import { ReportTableGroups } from "@/components/ReportGroupRows";
+import { organizedExportRows, organizeReportRows, type ReportOrganization } from "@/lib/report-organization";
+import { useCompany } from "@/hooks/useCompany";
 
 interface ProjectProfit {
   id: string;
@@ -28,9 +32,11 @@ interface ProjectProfit {
 }
 
 export default function ProjectProfitabilityPage() {
+  const company = useCompany();
   const [projects, setProjects] = useState<ProjectProfit[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<"all" | "profitable" | "over-budget">("all");
+  const [organization, setOrganization] = useState<ReportOrganization>({ groupBy: "company", sortBy: "project", direction: "asc" });
 
   useEffect(() => {
     const fetchData = async () => {
@@ -108,11 +114,17 @@ export default function ProjectProfitabilityPage() {
     if (filter === "over-budget") return p.profit < 0;
     return true;
   });
+  const sections = organizeReportRows(filtered, organization, () => ({ company: company.company_name }), (row, key) => {
+    if (key === "project") return row.name;
+    if (key === "client") return row.client_name;
+    if (["budget", "profit", "laborHours", "totalCost", "margin"].includes(key)) return row[key as keyof ProjectProfit] as number;
+    return undefined;
+  });
 
   const handleExport = () => {
-    const headers = ["Project", "Client", "Status", "Budget", "Labor Hours", "Labor Cost", "Contractor Cost", "Total Cost", "Profit/Loss", "Margin %"];
-    const rows = projects.map((p) => [
-      p.name, p.client_name, p.status, p.budget.toFixed(2), p.laborHours.toFixed(1),
+    const headers = ["Project", "Company", "Client", "Status", "Budget", "Labor Hours", "Labor Cost", "Contractor Cost", "Total Cost", "Profit/Loss", "Margin %"];
+    const rows = organizedExportRows(sections, headers.length, (p) => [
+      p.name, company.company_name, p.client_name, p.status, p.budget.toFixed(2), p.laborHours.toFixed(1),
       p.laborCost.toFixed(2), p.contractorCost.toFixed(2), p.totalCost.toFixed(2),
       p.profit.toFixed(2), p.margin.toFixed(1),
     ]);
@@ -183,6 +195,8 @@ export default function ProjectProfitabilityPage() {
         ))}
       </div>
 
+      <ReportOrganizationControls idPrefix="project-profitability" value={organization} onChange={setOrganization} groups={["none", "company"]} sortOptions={[{ value: "project", label: "Project" }, { value: "client", label: "Client" }, { value: "company", label: "Company" }, { value: "budget", label: "Budget" }, { value: "laborHours", label: "Labour hours" }, { value: "totalCost", label: "Total cost" }, { value: "profit", label: "Profit/loss" }, { value: "margin", label: "Margin" }]} />
+
       {/* Project Breakdown Table */}
       <Card className="shadow-card border-border/60 overflow-hidden">
         <div className="overflow-x-auto">
@@ -190,6 +204,7 @@ export default function ProjectProfitabilityPage() {
             <thead>
               <tr className="border-b border-border bg-secondary/50">
                 <th className="text-left py-3 px-4 font-medium text-muted-foreground">Project</th>
+                <th className="text-left py-3 px-4 font-medium text-muted-foreground">Company</th>
                 <th className="text-right py-3 px-4 font-medium text-muted-foreground">Budget</th>
                 <th className="text-right py-3 px-4 font-medium text-muted-foreground">Labor (hrs)</th>
                 <th className="text-right py-3 px-4 font-medium text-muted-foreground">Labor Cost</th>
@@ -202,11 +217,11 @@ export default function ProjectProfitabilityPage() {
             </thead>
             <tbody>
               {loading ? (
-                <tr><td colSpan={9} className="py-8 text-center text-muted-foreground">Loading...</td></tr>
+                <tr><td colSpan={10} className="py-8 text-center text-muted-foreground">Loading...</td></tr>
               ) : filtered.length === 0 ? (
-                <tr><td colSpan={9} className="py-8 text-center text-muted-foreground">No projects found</td></tr>
+                <tr><td colSpan={10} className="py-8 text-center text-muted-foreground">No projects found</td></tr>
               ) : (
-                filtered.map((p, i) => {
+                <ReportTableGroups groups={sections} colSpan={10}>{(p, i) => {
                   const burnPct = p.budget > 0 ? Math.min((p.totalCost / p.budget) * 100, 100) : 0;
                   return (
                     <motion.tr key={p.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: i * 0.03 }}
@@ -215,6 +230,7 @@ export default function ProjectProfitabilityPage() {
                         <div className="font-medium text-foreground">{p.name}</div>
                         {p.client_name && <div className="text-xs text-muted-foreground">{p.client_name}</div>}
                       </td>
+                      <td className="py-3 px-4 text-foreground">{company.company_name}</td>
                       <td className="py-3 px-4 text-right font-mono text-foreground">{formatCurrency(p.budget)}</td>
                       <td className="py-3 px-4 text-right font-mono text-foreground">{p.laborHours.toFixed(1)}</td>
                       <td className="py-3 px-4 text-right font-mono text-foreground">{formatCurrency(p.laborCost)}{p.awaitingHours > 0 && <span className="block text-[11px] text-muted-foreground">{p.awaitingHours.toFixed(1)}h no approved payroll yet</span>}</td>
@@ -243,13 +259,13 @@ export default function ProjectProfitabilityPage() {
                       </td>
                     </motion.tr>
                   );
-                })
+                }}</ReportTableGroups>
               )}
             </tbody>
             {!loading && filtered.length > 0 && (
               <tfoot>
                 <tr className="bg-secondary/80 font-semibold">
-                  <td className="py-3 px-4 text-foreground">Totals ({filtered.length} projects)</td>
+                  <td className="py-3 px-4 text-foreground" colSpan={2}>Totals ({filtered.length} projects)</td>
                   <td className="py-3 px-4 text-right font-mono text-foreground">{formatCurrency(totals.budget)}</td>
                   <td className="py-3 px-4 text-right font-mono text-foreground">{totals.laborHours.toFixed(1)}</td>
                   <td className="py-3 px-4 text-right font-mono text-foreground">{formatCurrency(totals.laborCost)}</td>

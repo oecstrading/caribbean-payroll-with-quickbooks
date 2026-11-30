@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { AlertTriangle, Plus, Camera, Mic } from "lucide-react";
+import { AlertTriangle, Plus, Camera, Mic, Download } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -13,6 +13,11 @@ import { useRole } from "@/hooks/useRole";
 import { toast } from "sonner";
 import VoiceRecorder from "@/components/incidents/VoiceRecorder";
 import IncidentReviewDialog from "@/components/incidents/IncidentReviewDialog";
+import ReportOrganizationControls from "@/components/ReportOrganizationControls";
+import { ReportCardGroups } from "@/components/ReportGroupRows";
+import { organizedExportRows, organizeReportRows, type ReportOrganization } from "@/lib/report-organization";
+import { downloadCSV, downloadPDF } from "@/lib/export-utils";
+import { useCompany } from "@/hooks/useCompany";
 
 interface Incident {
   id: string;
@@ -33,6 +38,7 @@ interface Incident {
 }
 
 export default function IncidentReportsPage() {
+  const company = useCompany();
   const { user } = useAuth();
   const { isAdminOrManager } = useRole();
   const [incidents, setIncidents] = useState<Incident[]>([]);
@@ -46,12 +52,13 @@ export default function IncidentReportsPage() {
   const [photoUrls, setPhotoUrls] = useState<string[]>([]);
   const [reportMode, setReportMode] = useState<"text" | "voice">("text");
   const [voiceData, setVoiceData] = useState<{ audioUrl: string; rawTranscript: string; aiDraft: string } | null>(null);
+  const [organization, setOrganization] = useState<ReportOrganization>({ groupBy: "employee", sortBy: "date", direction: "desc" });
 
   const fetchAll = async () => {
     const [incRes, siteRes, profRes] = await Promise.all([
       supabase.from("incident_reports").select("*").order("reported_at", { ascending: false }),
       supabase.from("client_sites").select("id, name"),
-      supabase.from("profiles").select("user_id, first_name, last_name"),
+      supabase.from("profiles").select("user_id, first_name, last_name, department"),
     ]);
     setIncidents(incRes.data || []);
     setSites(siteRes.data || []);
@@ -119,6 +126,20 @@ export default function IncidentReportsPage() {
     return p ? `${p.first_name} ${p.last_name}` : "Unknown";
   };
   const getSiteName = (sid: string) => sites.find(s => s.id === sid)?.name || "Unknown";
+  const getDepartment = (uid: string) => profiles.find(p => p.user_id === uid)?.department || "Unassigned";
+  const sections = organizeReportRows(incidents, organization, row => ({ employee: getName(row.user_id), department: getDepartment(row.user_id), company: company.company_name }), (row, key) => {
+    if (key === "date") return row.reported_at;
+    if (key === "site") return getSiteName(row.site_id);
+    if (key === "severity") return row.severity;
+    return undefined;
+  });
+  const exportReport = (format: "csv" | "pdf") => {
+    const headers = ["Title", "Employee", "Company", "Department", "Site", "Severity", "Status", "Reported at"];
+    const rows = organizedExportRows(sections, headers.length, row => [row.title, getName(row.user_id), company.company_name, getDepartment(row.user_id), getSiteName(row.site_id), row.severity, row.status, new Date(row.reported_at).toLocaleString()]);
+    if (format === "csv") downloadCSV("incident-reports", headers, rows);
+    else downloadPDF("incident-reports", "Incident Reports", headers, rows, { subtitle: `${company.company_name} · ${incidents.length} reports · Grouped by ${organization.groupBy}` });
+    toast.success(`Incident report exported as ${format.toUpperCase()}`);
+  };
   const severityColor = (s: string) => s === "critical" ? "destructive" : s === "high" ? "destructive" : s === "medium" ? "secondary" : "outline";
 
   if (loading) return <div className="p-8 text-center text-muted-foreground">Loading...</div>;
@@ -130,10 +151,12 @@ export default function IncidentReportsPage() {
           <h1 className="text-2xl font-display font-bold text-foreground">Incident Reports</h1>
           <p className="text-sm text-muted-foreground">Report and track security incidents at client sites</p>
         </div>
-        <button onClick={() => setShowAdd(true)} className="flex items-center gap-2 px-4 py-2.5 bg-primary text-primary-foreground rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors">
+        <div className="flex flex-wrap gap-2"><button disabled={!incidents.length} onClick={() => exportReport("csv")} className="flex items-center gap-2 px-3 py-2.5 bg-secondary text-foreground rounded-lg text-sm font-medium hover:bg-muted transition-colors disabled:opacity-50"><Download size={15} />CSV</button><button disabled={!incidents.length} onClick={() => exportReport("pdf")} className="flex items-center gap-2 px-3 py-2.5 bg-secondary text-foreground rounded-lg text-sm font-medium hover:bg-muted transition-colors disabled:opacity-50"><Download size={15} />PDF</button><button onClick={() => setShowAdd(true)} className="flex items-center gap-2 px-4 py-2.5 bg-primary text-primary-foreground rounded-lg text-sm font-medium hover:bg-primary/90 transition-colors">
           <Plus size={16} /> Report Incident
-        </button>
+        </button></div>
       </div>
+
+      <ReportOrganizationControls idPrefix="incidents" value={organization} onChange={setOrganization} sortOptions={[{ value: "employee", label: "Employee" }, { value: "department", label: "Department" }, { value: "company", label: "Company" }, { value: "date", label: "Reported date" }, { value: "site", label: "Site" }, { value: "severity", label: "Severity" }]} />
 
       {incidents.length === 0 ? (
         <Card className="shadow-card border-border/60">
@@ -145,7 +168,7 @@ export default function IncidentReportsPage() {
         </Card>
       ) : (
         <div className="space-y-3">
-          {incidents.map(inc => (
+          <ReportCardGroups groups={sections}>{inc => (
             <Card key={inc.id} className="shadow-card border-border/60 cursor-pointer hover:shadow-md transition-shadow" onClick={() => setSelected(inc)}>
               <CardContent className="p-4">
                 <div className="flex items-start justify-between">
@@ -158,7 +181,7 @@ export default function IncidentReportsPage() {
                         </Badge>
                       )}
                     </div>
-                    <p className="text-xs text-muted-foreground mt-0.5">{getSiteName(inc.site_id)} · {getName(inc.user_id)}</p>
+                    <p className="text-xs text-muted-foreground mt-0.5">{getSiteName(inc.site_id)} · {getName(inc.user_id)} · {getDepartment(inc.user_id)}</p>
                   </div>
                   <div className="flex items-center gap-2">
                     <Badge variant={severityColor(inc.severity) as any}>{inc.severity}</Badge>
@@ -172,7 +195,7 @@ export default function IncidentReportsPage() {
                 </div>
               </CardContent>
             </Card>
-          ))}
+          )}</ReportCardGroups>
         </div>
       )}
 

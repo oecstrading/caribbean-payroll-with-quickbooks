@@ -11,6 +11,10 @@ import { supabase } from "@/integrations/supabase/client";
 import { downloadPDF, downloadCSV } from "@/lib/export-utils";
 import { toast } from "sonner";
 import { format, subDays, startOfMonth, endOfMonth } from "date-fns";
+import ReportOrganizationControls from "@/components/ReportOrganizationControls";
+import { ReportTableGroups } from "@/components/ReportGroupRows";
+import { organizedExportRows, organizeReportRows, type ReportOrganization } from "@/lib/report-organization";
+import { useCompany } from "@/hooks/useCompany";
 
 interface GuardScore {
   userId: string;
@@ -27,10 +31,11 @@ interface GuardScore {
 }
 
 export default function GuardPerformancePage() {
+  const company = useCompany();
   const [scores, setScores] = useState<GuardScore[]>([]);
   const [loading, setLoading] = useState(true);
   const [period, setPeriod] = useState("30");
-  const [sortBy, setSortBy] = useState<"overallScore" | "punctuality" | "attendance">("overallScore");
+  const [organization, setOrganization] = useState<ReportOrganization>({ groupBy: "department", sortBy: "overallScore", direction: "desc" });
 
   useEffect(() => {
     fetchPerformance();
@@ -92,13 +97,17 @@ export default function GuardPerformancePage() {
     setLoading(false);
   };
 
-  const sorted = useMemo(() => [...scores].sort((a, b) => b[sortBy] - a[sortBy]), [scores, sortBy]);
+  const sections = useMemo(() => organizeReportRows(scores, organization, row => ({ employee: row.name, department: row.department || "Unassigned", company: company.company_name }), (row, key) => {
+    if (["overallScore", "punctuality", "attendance", "patrolCompletion", "lateCount"].includes(key)) return row[key as keyof GuardScore] as number;
+    return undefined;
+  }), [scores, organization, company.company_name]);
+  const sorted = useMemo(() => sections.flatMap(group => group.rows), [sections]);
 
   const avgScore = scores.length > 0 ? Math.round(scores.reduce((s, g) => s + g.overallScore, 0) / scores.length) : 0;
   const topPerformers = scores.filter((g) => g.overallScore >= 85).length;
   const needsImprovement = scores.filter((g) => g.overallScore < 60).length;
 
-  const chartData = sorted.slice(0, 10).map((g) => ({
+  const chartData = [...scores].sort((a, b) => b.overallScore - a.overallScore).slice(0, 10).map((g) => ({
     name: g.name.split(" ")[0],
     score: g.overallScore,
   }));
@@ -110,17 +119,18 @@ export default function GuardPerformancePage() {
     return <Badge variant="destructive">Needs Work</Badge>;
   };
 
-  const handleExport = () => {
-    const headers = ["Guard", "Overall", "Punctuality", "Attendance", "Patrols", "Late Count", "Shifts"];
-    const rows = sorted.map((g) => [g.name, g.overallScore, g.punctuality, g.attendance, g.patrolCompletion, g.lateCount, g.totalShifts]);
-    downloadPDF("guard-performance", "Guard Performance Report", headers, rows, {
-      subtitle: `Last ${period} days`,
+  const handleExport = (format: "csv" | "pdf" = "pdf") => {
+    const headers = ["Guard", "Company", "Department", "Overall", "Punctuality", "Attendance", "Patrols", "Late Count", "Shifts"];
+    const rows = organizedExportRows(sections, headers.length, (g) => [g.name, company.company_name, g.department || "Unassigned", g.overallScore, g.punctuality, g.attendance, g.patrolCompletion, g.lateCount, g.totalShifts]);
+    if (format === "csv") downloadCSV("guard-performance", headers, rows);
+    else downloadPDF("guard-performance", "Guard Performance Report", headers, rows, {
+      subtitle: `${company.company_name} · Last ${period} days · Grouped by ${organization.groupBy}`,
       summaryRows: [
         { label: "Avg Score", value: String(avgScore) },
         { label: "Top Performers", value: String(topPerformers) },
       ],
     });
-    toast.success("Report exported");
+    toast.success(`Report exported as ${format.toUpperCase()}`);
   };
 
   const chartConfig = { score: { label: "Score", color: "hsl(var(--primary))" } };
@@ -141,7 +151,7 @@ export default function GuardPerformancePage() {
               <SelectItem value="90">Last 90 days</SelectItem>
             </SelectContent>
           </Select>
-          <Button size="sm" onClick={handleExport}><FileDown className="w-4 h-4 mr-1" /> Export</Button>
+          <Button size="sm" variant="outline" onClick={() => handleExport("csv")}><FileDown className="w-4 h-4 mr-1" /> CSV</Button><Button size="sm" onClick={() => handleExport("pdf")}><FileDown className="w-4 h-4 mr-1" /> PDF</Button>
         </div>
       </div>
 
@@ -183,25 +193,19 @@ export default function GuardPerformancePage() {
         </CardContent>
       </Card>
 
+      <ReportOrganizationControls idPrefix="guard-performance" value={organization} onChange={setOrganization} sortOptions={[{ value: "employee", label: "Employee" }, { value: "department", label: "Department" }, { value: "company", label: "Company" }, { value: "overallScore", label: "Overall score" }, { value: "punctuality", label: "Punctuality" }, { value: "attendance", label: "Attendance" }, { value: "patrolCompletion", label: "Patrol completion" }, { value: "lateCount", label: "Late count" }]} />
+
       {/* Table */}
       <Card>
-        <CardHeader className="pb-2 flex flex-row items-center justify-between">
-          <CardTitle className="text-base">All Guards</CardTitle>
-          <Select value={sortBy} onValueChange={(v: any) => setSortBy(v)}>
-            <SelectTrigger className="w-[160px]"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value="overallScore">Overall Score</SelectItem>
-              <SelectItem value="punctuality">Punctuality</SelectItem>
-              <SelectItem value="attendance">Attendance</SelectItem>
-            </SelectContent>
-          </Select>
-        </CardHeader>
+        <CardHeader className="pb-2"><CardTitle className="text-base">All Guards</CardTitle></CardHeader>
         <CardContent className="p-0">
           <Table>
             <TableHeader>
               <TableRow>
                 <TableHead>#</TableHead>
                 <TableHead>Guard</TableHead>
+                <TableHead>Company</TableHead>
+                <TableHead>Department</TableHead>
                 <TableHead className="text-right">Overall</TableHead>
                 <TableHead className="text-right">Punctuality</TableHead>
                 <TableHead className="text-right">Attendance</TableHead>
@@ -211,20 +215,22 @@ export default function GuardPerformancePage() {
             </TableHeader>
             <TableBody>
               {loading ? (
-                <TableRow><TableCell colSpan={7} className="text-center py-8 text-muted-foreground">Loading...</TableCell></TableRow>
+                <TableRow><TableCell colSpan={9} className="text-center py-8 text-muted-foreground">Loading...</TableCell></TableRow>
               ) : sorted.length === 0 ? (
-                <TableRow><TableCell colSpan={7} className="text-center py-8 text-muted-foreground">No guard assignments found</TableCell></TableRow>
-              ) : sorted.map((g, i) => (
+                <TableRow><TableCell colSpan={9} className="text-center py-8 text-muted-foreground">No guard assignments found</TableCell></TableRow>
+              ) : <ReportTableGroups groups={sections} colSpan={9}>{(g, i) => (
                 <TableRow key={g.userId}>
                   <TableCell className="font-mono text-muted-foreground">{i + 1}</TableCell>
                   <TableCell className="font-medium">{g.name}</TableCell>
+                  <TableCell>{company.company_name}</TableCell>
+                  <TableCell>{g.department || "Unassigned"}</TableCell>
                   <TableCell className="text-right font-bold">{g.overallScore}%</TableCell>
                   <TableCell className="text-right">{g.punctuality}%</TableCell>
                   <TableCell className="text-right">{g.attendance}%</TableCell>
                   <TableCell className="text-right">{g.patrolCompletion}%</TableCell>
                   <TableCell>{getScoreBadge(g.overallScore)}</TableCell>
                 </TableRow>
-              ))}
+              )}</ReportTableGroups>}
             </TableBody>
           </Table>
         </CardContent>

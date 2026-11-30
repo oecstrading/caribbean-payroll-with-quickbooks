@@ -1,5 +1,7 @@
 # Roadmap
 
+- [x] Add employee, company and department grouping/sorting to attendance, payroll, clock, lateness, incident, field, violation, performance, profitability and history reports, with matching CSV/PDF export order; signed-in desktop/mobile grouping, CSV and PDF verified. Targeted tests and typecheck pass; full suite has one unrelated stale Pay Master security-access expectation.
+
 - [x] Round reviewed hours/minutes upward to two decimals; optional whole-hour checkbox verified signed-in on desktop/mobile, 26 tests passed. Server preserves reviewed choice; no real employee hours changed for testing.
 
 - [x] Count every ended unconfirmed shift as missing and label all manual reviews; signed-in missing list now shows all three, confirmations persist after reload, and tests pass. No unconfirmed employee hours were approved.
