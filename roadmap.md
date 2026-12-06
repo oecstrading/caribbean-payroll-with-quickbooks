@@ -1,5 +1,7 @@
 # Roadmap
 
+- [x] Add the payslip upload, payroll approval and comparative report workflow as a three-page downloadable guide in both Training Hubs; signed-in download and public listing verified, both resource tests pass, build OK. All PDF pages visually inspected; no clipping or overlap found. No payroll records changed.
+
 - [x] Extend payslip ingestion with employee/period validation and on-screen, grouped CSV/PDF comparative analysis against recalculated drafts or exact-period approved payroll. Uploaded November slips verified signed-in: all three net amounts match, 19 tests pass, PDF row split corrected and all pages inspected. No live payroll approved; two employee mappings and mixed-period approval remain user review steps. No exact-period approved payroll available to exercise saved-run comparison live.
 
 - [x] Add employee, company and department grouping/sorting to attendance, payroll, clock, lateness, incident, field, violation, performance, profitability and history reports, with matching CSV/PDF export order; signed-in desktop/mobile grouping, CSV and PDF verified. Targeted tests and typecheck pass; full suite has one unrelated stale Pay Master security-access expectation.
