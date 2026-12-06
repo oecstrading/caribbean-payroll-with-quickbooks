@@ -32,6 +32,7 @@ export function downloadPDF(
     subtitle?: string;
     summaryRows?: { label: string; value: string }[];
     orientation?: "portrait" | "landscape";
+    preventRowSplit?: boolean;
   }
 ) {
   const doc = new jsPDF({ orientation: options?.orientation || "landscape" });
@@ -60,6 +61,7 @@ export function downloadPDF(
     headStyles: { fillColor: [41, 37, 36], textColor: 255, fontStyle: "bold" },
     alternateRowStyles: { fillColor: [245, 245, 244] },
     margin: { left: 14, right: 14 },
+    rowPageBreak: options?.preventRowSplit ? "avoid" : "auto",
   });
 
   // Summary section

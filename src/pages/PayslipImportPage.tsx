@@ -8,10 +8,15 @@ import { supabase } from "@/integrations/supabase/client";
 import { formatCurrency } from "@/lib/payroll-engine";
 import { pdfLines } from "@/lib/pdf-lines";
 import { parsePayslips, learnNicBasis, rebuildSlip, matchEmployee, NIC_BASIS_LABELS, type NicBasis, type ParsedSlip, type PayeRule } from "@/lib/payslip-pdf";
+import PayslipComparisonReport from "@/components/PayslipComparisonReport";
+import { payslipImportIssues } from "@/lib/payslip-comparison";
+import { NativeSelect } from "@/components/ui/native-select";
+import { useCompany } from "@/hooks/useCompany";
 
 type Person = { user_id: string | null; first_name: string | null; last_name: string | null; department: string | null; jurisdiction: string | null };
 
 export default function PayslipImportPage() {
+  const company = useCompany();
   const [fileName, setFileName] = useState("");
   const [slips, setSlips] = useState<ParsedSlip[]>([]);
   const [reading, setReading] = useState(false);
@@ -24,6 +29,7 @@ export default function PayslipImportPage() {
   const [confirmed, setConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedRun, setSavedRun] = useState("");
+  const [combinedPeriodConfirmed, setCombinedPeriodConfirmed] = useState(false);
 
   useEffect(() => {
     supabase.from("payroll_employee_directory").select("user_id,first_name,last_name,department,jurisdiction").is("deleted_at", null).ilike("status", "active")
@@ -40,7 +46,7 @@ export default function PayslipImportPage() {
     setCreating(true);
     try {
       for (const s of missing) {
-        const parts = s.name.split(" "); const last = parts.length > 1 ? parts.pop()! : ""; 
+        const parts = s.name.split(" "); const last = parts.length > 1 ? parts.pop() ?? "" : "";
         const basic = s.earnings.filter(e => e.kind === "basic").reduce((a, e) => a + e.current, 0);
         const { error } = await supabase.from("employee_records").insert({ first_name: parts.join(" "), last_name: last, monthly_salary: Math.round(basic * 100) / 100, status: "Active" });
         if (error) throw error;
@@ -51,7 +57,7 @@ export default function PayslipImportPage() {
     setCreating(false);
   };
 
-  const reset = () => { setFileName(""); setSlips([]); setLearned(null); setPaye(""); setMatches({}); setExempt({}); setConfirmed(false); setSavedRun(""); };
+  const reset = () => { setFileName(""); setSlips([]); setLearned(null); setPaye(""); setMatches({}); setExempt({}); setConfirmed(false); setCombinedPeriodConfirmed(false); setSavedRun(""); };
 
   const upload = async (file: File) => {
     reset(); setReading(true);
@@ -82,9 +88,13 @@ export default function PayslipImportPage() {
   const slipTotal = (k: "gross" | "net") => slips.reduce((s, r) => s + r[k], 0);
   const allMatched = slips.length > 0 && slips.every((_, i) => matches[i]);
   const period = slips[0] ? { start: slips.map(s => s.periodStart).sort()[0], end: slips.map(s => s.periodEnd).sort().reverse()[0] } : null;
+  const mixedPeriods = slips.some(s => s.periodStart !== period?.start || s.periodEnd !== period?.end);
+  const issues = payslipImportIssues(slips, matches);
+  const departments = Object.fromEntries(people.filter(p => p.user_id).map(p => [p.user_id ?? "", p.department ?? "Unassigned"]));
+  useEffect(() => { setConfirmed(false); }, [slips, basis, paye, exempt, matches, combinedPeriodConfirmed]);
 
   const save = async () => {
-    if (!period) return;
+    if (!period || !confirmed || !allMatched || issues.length || !rebuilt.length || (mixedPeriods && !combinedPeriodConfirmed) || saving || savedRun) return;
     setSaving(true);
     const { data, error } = await supabase.rpc("approve_payslip_import", {
       _start: period.start, _end: period.end, _jurisdiction: "LC", _notes: `Rebuilt from ${fileName}`.slice(0, 500),
@@ -101,7 +111,7 @@ export default function PayslipImportPage() {
     <div className="space-y-4 p-4 pb-24">
       <div>
         <h1 className="text-2xl font-display font-bold flex items-center gap-2"><Receipt className="h-6 w-6 text-primary" />Pay Slip Import · AI Paymaster</h1>
-        <p className="text-sm text-muted-foreground">Upload last period's pay slips (PDF). The Paymaster reads every slip, learns your pay rules, rebuilds each payslip and shows any difference before you approve.</p>
+        <p className="text-sm text-muted-foreground">{company.company_name} · Pay Slip Import</p>
       </div>
 
       <Card><CardHeader><CardTitle className="text-base">{step(1, slips.length > 0)}Upload the pay slips</CardTitle></CardHeader>
@@ -117,9 +127,9 @@ export default function PayslipImportPage() {
           <div className="space-y-1">
             <p className="font-medium">Which earnings attract NIC?</p>
             {learned && <p className="text-xs text-muted-foreground">Learned from your slips: <strong>{NIC_BASIS_LABELS[learned.basis]}</strong> explains {learned.matches} of {slips.length} slips.</p>}
-            <select className="min-h-11 w-full max-w-md rounded-md border bg-background px-3" value={basis} onChange={e => setBasis(e.target.value as NicBasis)}>
+            <NativeSelect className="w-full max-w-md" aria-label="NIC earnings basis" value={basis} onChange={e => setBasis(e.target.value as NicBasis)}>
               {(Object.keys(NIC_BASIS_LABELS) as NicBasis[]).map(k => <option key={k} value={k}>{NIC_BASIS_LABELS[k]}</option>)}
-            </select>
+            </NativeSelect>
           </div>
           <div className="space-y-1">
             <p className="font-medium">Income tax (PAYE)</p>
@@ -150,17 +160,21 @@ export default function PayslipImportPage() {
             </div>}
             {slips.map((s, i) => <div key={i} className="flex flex-wrap items-center gap-2">
               <span className="w-44 font-medium">{s.name}</span>
-              <select className="min-h-11 flex-1 rounded-md border bg-background px-3" value={matches[i] || ""} onChange={e => setMatches(m => ({ ...m, [i]: e.target.value }))}>
+              <NativeSelect className="flex-1" aria-label={`Employee for ${s.name}`} value={matches[i] || ""} onChange={e => setMatches(m => ({ ...m, [i]: e.target.value }))}>
                 <option value="">Choose employee…</option>
-                {people.filter(p => p.user_id).map(p => <option key={p.user_id!} value={p.user_id!}>{p.first_name} {p.last_name} · {p.department || "Unassigned"}</option>)}
-              </select>
+                {people.filter(p => p.user_id).map(p => <option key={p.user_id ?? ""} value={p.user_id ?? ""}>{p.first_name} {p.last_name} · {p.department || "Unassigned"}</option>)}
+              </NativeSelect>
             </div>)}
           </div>
+          <div className="space-y-1"><p className="font-medium">Pay periods printed on the slips</p>{slips.map((s, i) => <p key={i}>{s.name}: {s.periodStart} to {s.periodEnd} · Pay date {s.payDate || "Not printed"}</p>)}</div>
+          {mixedPeriods && <div className="space-y-2 border-l-4 border-warning pl-3"><p className="text-warning">The slips have different pay periods. Their original dates remain in the comparison report.</p><label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={combinedPeriodConfirmed} onChange={e => setCombinedPeriodConfirmed(e.target.checked)} />I authorize saving these slips together as {period?.start} to {period?.end}.</label></div>}
+          {issues.map((issue, i) => <p key={i} role="alert" className="text-destructive">{issue}</p>)}
         </CardContent></Card>}
 
       {rebuilt.length > 0 && <Card><CardHeader><CardTitle className="text-base flex flex-wrap items-center gap-2">{step(3, exact === rebuilt.length)}Comparison: your slips vs the platform
         <Badge className={exact === rebuilt.length ? "bg-success text-success-foreground" : "bg-warning text-warning-foreground"}>{exact} of {rebuilt.length} match to the cent</Badge></CardTitle></CardHeader>
         <CardContent className="space-y-3">
+          <PayslipComparisonReport rebuilt={rebuilt} matches={matches} departments={departments} fileName={fileName} />
           <div className="grid grid-cols-2 gap-2 md:grid-cols-4 text-sm">
             <div className="rounded-xl border p-3"><p className="text-xs text-muted-foreground">Gross on slips</p><p className="font-bold">{formatCurrency(slipTotal("gross"))}</p></div>
             <div className="rounded-xl border p-3"><p className="text-xs text-muted-foreground">Gross by platform</p><p className="font-bold">{formatCurrency(total("gross"))}</p></div>
@@ -185,7 +199,7 @@ export default function PayslipImportPage() {
             <p>Period {period?.start} to {period?.end} · {rebuilt.length} employees · net {formatCurrency(total("net"))}. Nothing is saved until you approve.</p>
             {!allMatched && <p className="text-warning">Choose the employee for every slip first.</p>}
             <label className="flex min-h-11 items-center gap-2"><input type="checkbox" className="h-5 w-5" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />I reviewed the comparison and approve this payroll.</label>
-            <Button className="min-h-11" disabled={!confirmed || !allMatched || saving} onClick={save}>{saving ? "Saving…" : "Approve and save payroll"}</Button></>}
+            <Button className="min-h-11" disabled={!confirmed || !allMatched || saving || issues.length > 0 || (mixedPeriods && !combinedPeriodConfirmed)} onClick={save}>{saving ? "Saving…" : "Approve and save payroll"}</Button></>}
         </CardContent></Card>}
     </div>
   );
